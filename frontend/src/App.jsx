@@ -11,12 +11,25 @@ const AuthCtx = createContext(null);
 export const useAuth = () => useContext(AuthCtx);
 
 const NAV = [
-  { id: "dashboard", label: "Dashboard", roles: ["admin", "operator", "viewer"], el: Dashboard },
-  { id: "generate", label: "Traffic generator", roles: ["admin", "operator"], el: Generate },
-  { id: "results", label: "History", roles: ["admin", "operator", "viewer"], el: Results },
-  { id: "alerts", label: "Alerts", roles: ["admin", "operator"], el: Alerts },
-  { id: "admin", label: "Administration", roles: ["admin"], el: Admin },
+  { id: "dashboard", label: "Dashboard", roles: ["admin", "operator", "viewer"], el: Dashboard, icon: "dashboard" },
+  { id: "generate", label: "Analyze traffic", roles: ["admin", "operator"], el: Generate, icon: "activity" },
+  { id: "results", label: "History", roles: ["admin", "operator", "viewer"], el: Results, icon: "history" },
+  { id: "alerts", label: "Alerts", roles: ["admin", "operator"], el: Alerts, icon: "alerts" },
+  { id: "admin", label: "Administration", roles: ["admin"], el: Admin, icon: "settings" },
 ];
+
+const ICONS = {
+  dashboard: <><rect x="3" y="3" width="8" height="8" rx="2" /><rect x="13" y="3" width="8" height="5" rx="2" /><rect x="13" y="10" width="8" height="11" rx="2" /><rect x="3" y="13" width="8" height="8" rx="2" /></>,
+  activity: <><path d="M3 12h4l3-8 4 16 3-8h4" /><circle cx="20" cy="12" r="1" /></>,
+  history: <><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8" /><path d="M3 3v5h5m4-1v5l3 2" /></>,
+  alerts: <><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></>,
+  settings: <><circle cx="12" cy="8" r="3" /><path d="M5 21a7 7 0 0 1 14 0M19 8h2m-1-1v2" /></>,
+  logout: <><path d="M10 17l5-5-5-5m5 5H3" /><path d="M12 3h6a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-6" /></>,
+};
+
+function Icon({ name }) {
+  return <svg className="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{ICONS[name]}</svg>;
+}
 
 function useRoute() {
   const read = () => {
@@ -66,18 +79,39 @@ export default function App() {
   return (
     <AuthCtx.Provider value={{ user, login, logout }}>
       <a className="skip" href="#main">Skip to content</a>
-      <header className="top">
-        <strong className="brand">DDoS Observatory</strong>
-        <nav aria-label="Main">
-          {items.map((n) => (
-            <a key={n.id} href={`#/${n.id}`} aria-current={n.id === current.id ? "page" : undefined}>{n.label}</a>
-          ))}
-        </nav>
-        <span className="who">{user.username} <span className="badge role">{user.role}</span>
-          <button className="ghost" onClick={logout}>Sign out</button></span>
-      </header>
-      <main id="main"><Page arg={route.arg} /></main>
-      <footer className="muted small">Synthetic traffic only · local demo · decisions are logged to the audit trail</footer>
+      <div className="app-shell">
+        <aside className="sidebar">
+          <a className="brand" href="#/dashboard" aria-label="DDoS Observatory home">
+            <span className="brand-mark"><span /></span>
+            <span className="brand-copy"><strong>Observatory</strong><small>THREAT MONITOR</small></span>
+          </a>
+          <nav className="sidebar-nav" aria-label="Main">
+            <p className="nav-label">Workspace</p>
+            {items.map((n) => (
+              <a className="nav-link" key={n.id} href={`#/${n.id}`} aria-current={n.id === current.id ? "page" : undefined}>
+                <Icon name={n.icon} /><span>{n.label}</span>
+                {n.id === "alerts" && <span className="nav-link-indicator" aria-hidden="true" />}
+              </a>
+            ))}
+          </nav>
+          <div className="sidebar-bottom">
+            <div className="environment-tag"><span className="environment-dot" />Local environment</div>
+            <div className="user-panel">
+              <div className="user-avatar" aria-hidden="true">{user.username.slice(0, 1).toUpperCase()}</div>
+              <div className="user-copy"><strong>{user.username}</strong><span>{user.role}</span></div>
+              <button className="icon-button logout-button" onClick={logout} aria-label="Sign out" title="Sign out"><Icon name="logout" /></button>
+            </div>
+          </div>
+        </aside>
+        <div className="workspace">
+          <header className="topbar">
+            <div className="breadcrumb"><span>Observatory</span><span className="breadcrumb-divider">/</span><strong>{current.label}</strong></div>
+            <div className="topbar-status"><span className="environment-dot" />Monitoring workspace</div>
+          </header>
+          <main id="main" className="page-content"><Page arg={route.arg} /></main>
+          <footer className="app-footer">Synthetic traffic only <span>·</span> Decisions are recorded in the audit trail</footer>
+        </div>
+      </div>
     </AuthCtx.Provider>
   );
 }

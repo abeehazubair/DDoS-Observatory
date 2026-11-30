@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import Chart from "chart.js/auto";
 import { errorText, fmtDateTime, pct } from "../format.js";
 
-Chart.defaults.color = "#64748b";
-Chart.defaults.borderColor = "rgba(148,163,184,.25)";
+Chart.defaults.color = "#758580";
+Chart.defaults.borderColor = "rgba(134,155,147,.2)";
 
 const CLASS_ICON = { normal: "●", suspicious: "▲", attack: "■" };
 
