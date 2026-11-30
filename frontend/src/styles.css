@@ -324,6 +324,16 @@ hr { margin: 1rem 0; border: 0; border-top: 1px solid var(--line); }
 .login-submit span { margin-left: auto; }
 .login-footnote { display: flex; align-items: center; justify-content: center; gap: 8px; margin: 19px 0 0; color: #84928d; font-size: .7rem; }
 .login-footnote .environment-dot { width: 6px; height: 6px; }
+.text-button { display: block; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: .75rem; font-weight: 600; text-align: left; }
+.text-button:hover { color: var(--accent-dark); text-decoration: underline; }
+.login-secondary-action { margin-top: 14px; }
+.signup-prompt { display: flex; align-items: baseline; gap: 5px; margin: 18px 0 0; color: #7e8d88; font-size: .75rem; }
+.signup-prompt .text-button { display: inline; }
+.signup-role-note { margin: 12px 0 0; color: #85938e; font-size: .71rem; }
+.auth-link-actions { display: grid; justify-items: start; gap: 10px; }
+.user-email-editor { display: flex; min-width: 260px; align-items: center; gap: 6px; }
+.user-email-editor input { width: 100%; }
+.resend-link { display: block; margin-top: 4px; font-size: .7rem; }
 
 @media (max-width: 1120px) {
   .topbar { padding-right: 27px; padding-left: 27px; }

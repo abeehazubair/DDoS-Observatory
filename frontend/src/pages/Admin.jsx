@@ -74,18 +74,38 @@ function ConfigTab() {
 function UsersTab() {
   const { user } = useAuth();
   const [users, setUsers] = useState([]);
-  const [form, setForm] = useState({ username: "", password: "", role: "operator" });
+  const [emailAuthEnabled, setEmailAuthEnabled] = useState(false);
+  const [emailDraft, setEmailDraft] = useState({});
+  const [form, setForm] = useState({ username: "", email: "", password: "", role: "operator" });
   const [error, setError] = useState(null);
-  const load = () => api.listUsers().then((r) => setUsers(r.items)).catch(setError);
+  const [notice, setNotice] = useState("");
+  const load = () => api.listUsers().then((r) => {
+    setUsers(r.items);
+    setEmailAuthEnabled(r.email_auth_enabled);
+    setEmailDraft(Object.fromEntries(r.items.map((item) => [item.id, item.email || ""])));
+  }).catch(setError);
   useEffect(() => { load(); }, []);
 
   async function create(e) {
     e.preventDefault(); setError(null);
-    try { await api.createUser(form); setForm({ username: "", password: "", role: "operator" }); load(); } catch (x) { setError(x); }
+    try { await api.createUser(form); setForm({ username: "", email: "", password: "", role: "operator" }); setNotice("User created. If SMTP is configured, a verification email has been sent."); load(); }
+    catch (x) { setError(x); if (x.code === "EMAIL_DELIVERY_FAILED") load(); }
   }
   async function toggle(u) {
     setError(null);
     try { await api.setUserActive(u.id, !u.is_active); load(); } catch (x) { setError(x); }
+  }
+  async function saveEmail(u) {
+    setError(null); setNotice("");
+    try {
+      await api.setUserEmail(u.id, emailDraft[u.id].trim());
+      setNotice(`Email updated for ${u.username}.${emailAuthEnabled ? " A verification link has been sent." : ""}`);
+      load();
+    } catch (x) { setError(x); if (x.code === "EMAIL_DELIVERY_FAILED") load(); }
+  }
+  async function resend(u) {
+    setError(null); setNotice("");
+    try { const result = await api.resendVerification(u.username); setNotice(result.message); } catch (x) { setError(x); }
   }
   return (
     <>
@@ -93,17 +113,33 @@ function UsersTab() {
         <h3>Create user</h3>
         <div className="row wrap">
           <label>Username<input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} required maxLength={32} autoComplete="off" /></label>
+          <label>Email address{emailAuthEnabled && " (required)"}
+            <input type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required={emailAuthEnabled} maxLength={254} autoComplete="email" />
+          </label>
           <label>Password (10+ chars, letters &amp; digits)<input type="password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required autoComplete="new-password" /></label>
           <label>Role<select value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
             <option>admin</option><option>operator</option><option>viewer</option></select></label>
         </div>
         <button type="submit">Create</button>
-        <ErrorNote error={error} />
+        {emailAuthEnabled && <p className="muted small">New accounts must verify their email before signing in.</p>}
       </form>
       <div className="card scroll"><table>
-        <thead><tr><th>User</th><th>Role</th><th>Active</th><th>Created</th><th></th></tr></thead>
-        <tbody>{users.map((u) => <tr key={u.id}><td>{u.username}</td><td>{u.role}</td><td>{u.is_active ? "yes" : "no"}</td><td>{fmtDateTime(u.created_at)}</td>
-          <td><button className="ghost" disabled={u.id === user.id} onClick={() => toggle(u)}>{u.is_active ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table></div>
+        <thead><tr><th>User</th><th>Email</th><th>Verification</th><th>Role</th><th>Active</th><th>Created</th><th></th></tr></thead>
+        <tbody>{users.map((u) => <tr key={u.id}>
+          <td>{u.username}</td>
+          <td><div className="user-email-editor">
+            <input type="email" aria-label={`Email for ${u.username}`} value={emailDraft[u.id] ?? ""} maxLength={254}
+              onChange={(e) => setEmailDraft({ ...emailDraft, [u.id]: e.target.value })} />
+            <button className="ghost" disabled={!emailDraft[u.id]?.trim() || emailDraft[u.id]?.trim() === u.email} onClick={() => saveEmail(u)}>Save</button>
+          </div></td>
+          <td>{!emailAuthEnabled ? "SMTP off" : u.email_verified ? <span className="good">Verified</span> : <span className="warn">Pending</span>}
+            {emailAuthEnabled && u.email && !u.email_verified && <button className="link resend-link" onClick={() => resend(u)}>Resend</button>}
+          </td>
+          <td>{u.role}</td><td>{u.is_active ? "yes" : "no"}</td><td>{fmtDateTime(u.created_at)}</td>
+          <td><button className="ghost" disabled={u.id === user.id} onClick={() => toggle(u)}>{u.is_active ? "Deactivate" : "Activate"}</button></td>
+        </tr>)}</tbody></table></div>
+      {notice && <p role="status" className="good small">{notice}</p>}
+      <ErrorNote error={error} />
     </>
   );
 }
