@@ -10,6 +10,7 @@ from .security import password_ok
 PATH_RE = re.compile(r"^/[A-Za-z0-9\-._~%/]*$")
 LABEL_RE = re.compile(r"^[A-Za-z0-9 _\-.]{1,64}$")
 USER_RE = re.compile(r"^[A-Za-z0-9_.\-]{3,32}$")
+EMAIL_RE = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$")
 Role = Literal["admin", "operator", "viewer"]
 
 
@@ -20,6 +21,55 @@ class Strict(BaseModel):
 class LoginRequest(Strict):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=256)
+
+
+class EmailRequest(Strict):
+    email: str = Field(min_length=3, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        if not EMAIL_RE.fullmatch(value):
+            raise ValueError("enter a valid email address")
+        return value.lower()
+
+
+class RegisterRequest(EmailRequest):
+    username: str = Field(min_length=3, max_length=32)
+    password: str = Field(max_length=256)
+
+    @field_validator("username")
+    @classmethod
+    def _username(cls, value):
+        if not USER_RE.fullmatch(value):
+            raise ValueError("3-32 chars: letters, digits, _ - .")
+        return value
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, value):
+        if not password_ok(value):
+            raise ValueError("password must be 10+ chars with letters and digits")
+        return value
+
+
+class ResendVerificationRequest(Strict):
+    username: str = Field(min_length=3, max_length=32)
+
+
+class VerifyTokenRequest(Strict):
+    token: str = Field(min_length=20, max_length=256)
+
+
+class ResetPasswordRequest(VerifyTokenRequest):
+    password: str = Field(max_length=256)
+
+    @field_validator("password")
+    @classmethod
+    def _password(cls, value):
+        if not password_ok(value):
+            raise ValueError("password must be 10+ chars with letters and digits")
+        return value
 
 
 class TrafficEvent(Strict):
@@ -87,6 +137,7 @@ class ConfigUpdate(Strict):
 class UserCreate(Strict):
     username: str
     password: str = Field(max_length=256)
+    email: str | None = Field(default=None, max_length=254)
     role: Role
 
     @field_validator("username")
@@ -103,6 +154,21 @@ class UserCreate(Strict):
             raise ValueError("password must be 10+ chars with letters and digits")
         return v
 
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        if value is not None and not EMAIL_RE.fullmatch(value):
+            raise ValueError("enter a valid email address")
+        return value.lower() if value is not None else None
+
 
 class UserPatch(Strict):
-    is_active: bool
+    is_active: bool | None = None
+    email: str | None = Field(default=None, max_length=254)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, value):
+        if value is not None and not EMAIL_RE.fullmatch(value):
+            raise ValueError("enter a valid email address")
+        return value.lower() if value is not None else None

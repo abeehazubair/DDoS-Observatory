@@ -13,6 +13,23 @@ uvicorn app.main:create_app --factory --reload --port 8000
 Docs: http://localhost:8000/api/docs. If `DDOS_ADMIN_PASSWORD` is unset, a random admin password is printed once on first start.
 Tests: `python -m pytest -q`
 
+### SMTP email verification and password reset
+Email authentication is enabled when `DDOS_SMTP_HOST` is set. Configure SMTP before starting the backend:
+
+```powershell
+$env:DDOS_SMTP_HOST = "smtp.example.com"
+$env:DDOS_SMTP_PORT = "587"
+$env:DDOS_SMTP_USERNAME = "smtp-user"
+$env:DDOS_SMTP_PASSWORD = "smtp-app-password"
+$env:DDOS_SMTP_FROM = "observatory@example.com"
+$env:DDOS_SMTP_STARTTLS = "true"
+$env:DDOS_SMTP_SSL = "false"
+$env:DDOS_ADMIN_EMAIL = "admin@example.com"
+$env:DDOS_AUTH_WEB_URL = "http://localhost:5173"
+```
+
+Use the SMTP provider's app password where required. For implicit TLS (usually port 465), set `DDOS_SMTP_SSL=true` and `DDOS_SMTP_STARTTLS=false`. With SMTP enabled, new accounts require a unique email address and cannot sign in until they follow the emailed verification link. Anyone can self-register as a viewer; registration is rate-limited and requires SMTP-backed email verification before sign-in. Administrators can update existing users' email addresses in **Administration → Users**; the configured administrator email is also used to migrate a legacy installation. Password reset links expire after 60 minutes; verification links expire after 24 hours. If SMTP is not configured, existing password-only sign-in remains available while self-registration and email endpoints return `EMAIL_AUTH_NOT_CONFIGURED`.
+
 ### Detection engine (Member 2) — one-time step after `pip install`
 ```bash
 python -m app.detection.train        # trains the ML models on CPU in ~10 s, prints held-out accuracy
@@ -37,6 +54,8 @@ Docs: `docs/detection.md` (methodology, evaluation, limitations), `docs/threat_m
 | Method & path | Role | Purpose |
 |---|---|---|
 | POST /api/auth/login · logout · GET /api/auth/me | any | session |
+| POST /api/auth/register · /api/auth/verify-email · /api/auth/resend-verification | any | self-register as viewer, then verify or resend account verification |
+| POST /api/auth/forgot-password · /api/auth/reset-password | any | request or complete a password reset |
 | POST /api/traffic | op/admin | submit `{scenario_label, events:[{offset_ms,source_ip,path,method,status}]}` → `batch_id` |
 | POST /api/traffic/import | op/admin | CSV upload (form: `scenario_label`, `file`) |
 | GET /api/traffic, /api/traffic/{id} | op/admin | history / events |
@@ -49,7 +68,7 @@ Docs: `docs/detection.md` (methodology, evaluation, limitations), `docs/threat_m
 | GET /api/reports/export?format=json\|csv&batch_id= | op/admin | sanitized report |
 | GET /api/health | none | liveness |
 
-Errors: `{"error":{"code","message","request_id","details?"}}`. Codes: UNAUTHENTICATED 401, FORBIDDEN 403, VALIDATION_ERROR 422/400, INVALID_CREDENTIALS 401, RATE_LIMITED 429, PAYLOAD_TOO_LARGE 413, CONFIRMATION_REQUIRED 400, NOT_FOUND 404, INTERNAL_ERROR 500, plus UNSUPPORTED_FILE_TYPE, MALFORMED_FILE, BATCH_TOO_LARGE, USER_EXISTS, CANNOT_DISABLE_SELF.
+Errors: `{"error":{"code","message","request_id","details?"}}`. Codes: UNAUTHENTICATED 401, FORBIDDEN 403, VALIDATION_ERROR 422/400, INVALID_CREDENTIALS 401, EMAIL_NOT_VERIFIED 403, EMAIL_REQUIRED 403/422, EMAIL_AUTH_NOT_CONFIGURED 503, INVALID_OR_EXPIRED_LINK 400, EMAIL_DELIVERY_FAILED 503, RATE_LIMITED 429, PAYLOAD_TOO_LARGE 413, CONFIRMATION_REQUIRED 400, NOT_FOUND 404, INTERNAL_ERROR 500, plus UNSUPPORTED_FILE_TYPE, MALFORMED_FILE, BATCH_TOO_LARGE, USER_EXISTS, CANNOT_DISABLE_SELF.
 
 ## Integration contracts
 - **Member 2 (done):** `app/engine_adapter.py` calls the hybrid engine in `app/detection/` (threshold rules + Random Forest + Isolation Forest + allow/throttle/block simulation). Thresholds arrive in `params` from the DB config; engine name/version, rules, reasons and config snapshot are stored with every result. See `docs/detection.md`.
@@ -59,7 +78,7 @@ Errors: `{"error":{"code","message","request_id","details?"}}`. Codes: UNAUTHENT
 scrypt password hashing, 10+ char policy · hashed session tokens, 30 min expiry, revocation · lockout after 5 failures + login rate limit · server-side RBAC on every route; denials audited with generic 403 · strict pydantic schemas (extra fields forbidden, private/documentation IPs only) · 1 MB body cap, CSV type/size/structure checks · parameterized SQL only · server-generated IDs · safe errors (no stack traces, no echoed input) · append-only audit (SQLite triggers + SHA-256 chain, `/audit/verify`) with secret redaction · CSV formula-injection escaping on export · security headers · bearer-header auth, so no CSRF surface (no cookies).
 
 ## DB schema
-`users, sessions, configurations (versioned), traffic_batches, traffic_events, analysis_results, alerts, audit_events` — see `app/database.py`.
+`users (including email verification state), auth_tokens (hashed, expiring, single-use), sessions, configurations (versioned), traffic_batches, traffic_events, analysis_results, alerts, audit_events` — see `app/database.py`.
 
 ## Known limits
 Rate limiter and lockout counters are single-process; no HTTPS (run behind a proxy outside the demo); WebSockets pending.

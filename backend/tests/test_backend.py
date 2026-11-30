@@ -1,7 +1,10 @@
+import re
 import sqlite3
 from fastapi.testclient import TestClient
 
+from app.database import Database
 from app.main import create_app
+from app.security import hash_password
 from conftest import ATTACK, NORMAL, PW, auth, login, make_settings, traffic
 
 
@@ -12,6 +15,105 @@ def test_login_success_and_no_secrets_leak(client):
     body = r.json()
     assert body["user"]["role"] == "admin"
     assert "password" not in r.text and "scrypt" not in r.text
+
+
+def test_smtp_email_verification_and_password_reset(tmp_path, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.email_service.send_email", lambda settings, recipient, subject, body:
+                        sent.append((recipient, subject, body)))
+    settings = make_settings(
+        tmp_path, smtp_host="smtp.example.test", smtp_from="observatory@example.test",
+        admin_email="admin@example.test",
+    )
+    with TestClient(create_app(settings)) as c:
+        admin_token = re.search(r"token=([\w-]+)", sent[0][2]).group(1)
+        assert c.post("/api/auth/login", json={"username": "admin", "password": PW}).status_code == 403
+        assert c.post("/api/auth/verify-email", json={"token": admin_token}).status_code == 200
+        admin = auth(c)
+
+        legacy = c.app.state.ctx.repo.create_user("legacy", hash_password(PW), "viewer")
+        updated = c.patch(f"/api/admin/users/{legacy['id']}", headers=admin, json={"email": "legacy@example.test"})
+        assert updated.status_code == 200 and not updated.json()["email_verified"]
+        legacy_token = re.search(r"token=([\w-]+)", sent[-1][2]).group(1)
+        assert c.post("/api/auth/verify-email", json={"token": legacy_token}).status_code == 200
+        assert c.post("/api/auth/login", json={"username": "legacy", "password": PW}).status_code == 200
+
+        assert c.post("/api/admin/users", headers=admin, json={
+            "username": "member", "password": PW, "role": "operator",
+        }).status_code == 422
+        created = c.post("/api/admin/users", headers=admin, json={
+            "username": "member", "email": "Member@example.test", "password": PW, "role": "operator",
+        })
+        assert created.status_code == 201
+        assert created.json()["email"] == "member@example.test"
+        assert c.post("/api/auth/login", json={"username": "member", "password": PW}).status_code == 403
+        verify_token = re.search(r"token=([\w-]+)", sent[-1][2]).group(1)
+        assert c.post("/api/auth/verify-email", json={"token": verify_token}).status_code == 200
+        member = auth(c, "member")
+
+        forgot = c.post("/api/auth/forgot-password", json={"email": "MEMBER@example.test"})
+        assert forgot.status_code == 202
+        old_reset_token = re.search(r"token=([\w-]+)", sent[-1][2]).group(1)
+        email_change = c.patch(f"/api/admin/users/{created.json()['id']}", headers=admin,
+                               json={"email": "member-new@example.test"})
+        assert email_change.status_code == 200 and not email_change.json()["email_verified"]
+        new_verify_token = re.search(r"token=([\w-]+)", sent[-1][2]).group(1)
+        assert c.post("/api/auth/verify-email", json={"token": new_verify_token}).status_code == 200
+        member = auth(c, "member")
+        assert c.post("/api/auth/reset-password", json={
+            "token": old_reset_token, "password": "OtherStr0ngPass!",
+        }).status_code == 400
+
+        forgot = c.post("/api/auth/forgot-password", json={"email": "member-new@example.test"})
+        reset_token = re.search(r"token=([\w-]+)", sent[-1][2]).group(1)
+        assert c.post("/api/auth/forgot-password", json={"email": "unknown@example.test"}).json() == forgot.json()
+        assert c.get("/api/auth/me", headers=member).status_code == 200
+        assert c.post("/api/auth/reset-password", json={"token": reset_token, "password": "NewStr0ngPass!"}).status_code == 200
+        assert c.get("/api/auth/me", headers=member).status_code == 401
+        assert c.post("/api/auth/reset-password", json={"token": reset_token, "password": "OtherStr0ngPass!"}).status_code == 400
+        assert c.post("/api/auth/login", json={"username": "member", "password": PW}).status_code == 401
+        assert c.post("/api/auth/login", json={"username": "member", "password": "NewStr0ngPass!"}).status_code == 200
+
+        registered = c.post("/api/auth/register", json={
+            "username": "newviewer", "email": "newviewer@example.test", "password": "ViewerPass123!",
+        })
+        assert registered.status_code == 202
+        registration_token = re.search(r"token=([\w-]+)", sent[-1][2]).group(1)
+        assert c.post("/api/auth/login", json={"username": "newviewer", "password": "ViewerPass123!"}).status_code == 403
+        assert c.post("/api/auth/verify-email", json={"token": registration_token}).status_code == 200
+        registered_login = c.post("/api/auth/login", json={"username": "newviewer", "password": "ViewerPass123!"})
+        assert registered_login.status_code == 200 and registered_login.json()["user"]["role"] == "viewer"
+        assert c.post("/api/traffic", headers={"Authorization": f"Bearer {registered_login.json()['token']}"},
+                      json=NORMAL()).status_code == 403
+
+        duplicate_username = c.post("/api/auth/register", json={
+            "username": "newviewer", "email": "other@example.test", "password": "ViewerPass123!",
+        })
+        duplicate_email = c.post("/api/auth/register", json={
+            "username": "another", "email": "newviewer@example.test", "password": "ViewerPass123!",
+        })
+        assert duplicate_username.status_code == duplicate_email.status_code == 202
+        assert duplicate_username.json() == duplicate_email.json() == registered.json()
+
+
+def test_existing_database_migrates_email_auth_schema(tmp_path):
+    path = tmp_path / "legacy.db"
+    conn = sqlite3.connect(path)
+    conn.execute(
+        "CREATE TABLE users(id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, "
+        "role TEXT NOT NULL, is_active INTEGER NOT NULL DEFAULT 1, failed_logins INTEGER NOT NULL DEFAULT 0, "
+        "locked_until TEXT, created_at TEXT NOT NULL)"
+    )
+    conn.commit()
+    conn.close()
+
+    db = Database(str(path))
+    db.init_schema()
+    with db.read() as conn:
+        columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+        token_table = conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='auth_tokens'").fetchone()
+    assert {"email", "email_verified"} <= columns
+    assert token_table is not None
 
 
 def test_login_failure_is_generic(client):

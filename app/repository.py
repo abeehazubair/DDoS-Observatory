@@ -19,11 +19,11 @@ class Repository:
         with self.db.read() as c:
             return c.execute("SELECT COUNT(*) n FROM users").fetchone()["n"]
 
-    def create_user(self, username, password_hash, role):
+    def create_user(self, username, password_hash, role, email=None):
         uid = new_id()
         with self.db.tx() as c:
-            c.execute("INSERT INTO users(id,username,password_hash,role,created_at) VALUES(?,?,?,?,?)",
-                      (uid, username, password_hash, role, now_iso()))
+            c.execute("INSERT INTO users(id,username,email,password_hash,role,created_at) VALUES(?,?,?,?,?,?)",
+                      (uid, username, email, password_hash, role, now_iso()))
         return self.get_user(uid)
 
     def get_user(self, uid):
@@ -34,10 +34,60 @@ class Repository:
         with self.db.read() as c:
             return _user(c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone())
 
+    def get_user_by_email(self, email):
+        with self.db.read() as c:
+            return _user(c.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone())
+
     def list_users(self):
         with self.db.read() as c:
-            rows = c.execute("SELECT id,username,role,is_active,created_at FROM users ORDER BY created_at").fetchall()
+            rows = c.execute("SELECT id,username,email,email_verified,role,is_active,created_at FROM users ORDER BY created_at").fetchall()
         return [dict(r) for r in rows]
+
+    def set_user_email(self, uid, email):
+        with self.db.tx() as c:
+            c.execute("UPDATE users SET email=?,email_verified=0 WHERE id=?", (email, uid))
+            c.execute("UPDATE sessions SET revoked=1 WHERE user_id=?", (uid,))
+            c.execute("DELETE FROM auth_tokens WHERE user_id=? AND used_at IS NULL", (uid,))
+        return self.get_user(uid)
+
+    def create_auth_token(self, uid, token_hash, purpose, expires_at):
+        with self.db.tx() as c:
+            c.execute("DELETE FROM auth_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL", (uid, purpose))
+            c.execute("DELETE FROM auth_tokens WHERE expires_at<=? OR used_at IS NOT NULL", (now_iso(),))
+            c.execute("INSERT INTO auth_tokens(token_hash,user_id,purpose,created_at,expires_at) VALUES(?,?,?,?,?)",
+                      (token_hash, uid, purpose, now_iso(), expires_at))
+
+    def has_valid_auth_token(self, uid, purpose, now_str):
+        with self.db.read() as c:
+            row = c.execute(
+                "SELECT 1 FROM auth_tokens WHERE user_id=? AND purpose=? AND used_at IS NULL AND expires_at>? LIMIT 1",
+                (uid, purpose, now_str)).fetchone()
+        return row is not None
+
+    def verify_email_token(self, token_hash, now_str):
+        with self.db.tx() as c:
+            token = c.execute(
+                "SELECT user_id FROM auth_tokens WHERE token_hash=? AND purpose='verify_email' AND used_at IS NULL AND expires_at>?",
+                (token_hash, now_str)).fetchone()
+            if not token:
+                return None
+            c.execute("UPDATE auth_tokens SET used_at=? WHERE token_hash=?", (now_str, token_hash))
+            c.execute("UPDATE users SET email_verified=1 WHERE id=?", (token["user_id"],))
+        return self.get_user(token["user_id"])
+
+    def reset_password_with_token(self, token_hash, now_str, password_hash):
+        with self.db.tx() as c:
+            token = c.execute(
+                "SELECT user_id FROM auth_tokens WHERE token_hash=? AND purpose='password_reset' AND used_at IS NULL AND expires_at>?",
+                (token_hash, now_str)).fetchone()
+            if not token:
+                return None
+            uid = token["user_id"]
+            c.execute("UPDATE auth_tokens SET used_at=? WHERE token_hash=?", (now_str, token_hash))
+            c.execute("UPDATE users SET password_hash=?,failed_logins=0,locked_until=NULL WHERE id=?",
+                      (password_hash, uid))
+            c.execute("UPDATE sessions SET revoked=1 WHERE user_id=?", (uid,))
+        return self.get_user(uid)
 
     def set_user_active(self, uid, active):
         with self.db.tx() as c:

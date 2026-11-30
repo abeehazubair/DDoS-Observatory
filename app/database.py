@@ -7,6 +7,8 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS users(
   id TEXT PRIMARY KEY,
   username TEXT NOT NULL UNIQUE,
+  email TEXT,
+  email_verified INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('admin','operator','viewer')),
   is_active INTEGER NOT NULL DEFAULT 1,
@@ -14,6 +16,15 @@ CREATE TABLE IF NOT EXISTS users(
   locked_until TEXT,
   created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS auth_tokens(
+  token_hash TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id),
+  purpose TEXT NOT NULL CHECK(purpose IN ('verify_email','password_reset')),
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_auth_tokens_user_purpose ON auth_tokens(user_id, purpose);
 CREATE TABLE IF NOT EXISTS sessions(
   token_hash TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id),
@@ -139,5 +150,11 @@ class Database:
         conn = self.connect()
         try:
             conn.executescript(SCHEMA)
+            user_columns = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+            if "email" not in user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+            if "email_verified" not in user_columns:
+                conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")
+            conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email) WHERE email IS NOT NULL")
         finally:
             conn.close()

@@ -1,11 +1,15 @@
+import logging
+
 from fastapi import APIRouter, Depends, Query, Request
 
 from ..deps import client_ip, ctx, limit, require
+from ..email_service import MailDeliveryError, send_verification_email
 from ..errors import AppError, bad_request, not_found
 from ..schemas import ConfigUpdate, UserCreate, UserPatch
 from ..security import hash_password
 
 router = APIRouter(prefix="/api", tags=["admin"])
+log = logging.getLogger("ddos_observatory.admin")
 
 
 @router.get("/config")
@@ -34,7 +38,8 @@ def config_history(request: Request, user=Depends(require("admin"))):
 
 @router.get("/admin/users")
 def list_users(request: Request, user=Depends(require("admin"))):
-    return {"items": ctx(request).repo.list_users()}
+    c = ctx(request)
+    return {"items": c.repo.list_users(), "email_auth_enabled": c.settings.email_auth_enabled}
 
 
 @router.post("/admin/users", status_code=201)
@@ -42,10 +47,22 @@ def create_user(body: UserCreate, request: Request, user=Depends(require("admin"
     c = ctx(request)
     if c.repo.get_user_by_username(body.username):
         raise AppError(409, "USER_EXISTS", "Username already exists.")
-    u = c.repo.create_user(body.username, hash_password(body.password), body.role)
+    if c.settings.email_auth_enabled and not body.email:
+        raise AppError(422, "EMAIL_REQUIRED", "An email address is required while SMTP authentication is enabled.")
+    if body.email and c.repo.get_user_by_email(body.email):
+        raise AppError(409, "EMAIL_IN_USE", "Email address is already assigned to an account.")
+    u = c.repo.create_user(body.username, hash_password(body.password), body.role, body.email)
     c.audit.record("admin.user_create", "success", actor=user, ip=client_ip(request), target=u["id"],
-                   detail={"username": u["username"], "role": u["role"]})
-    return {"id": u["id"], "username": u["username"], "role": u["role"], "is_active": bool(u["is_active"])}
+                   detail={"username": u["username"], "role": u["role"], "email": u["email"]})
+    if c.settings.email_auth_enabled:
+        try:
+            send_verification_email(c, u)
+        except MailDeliveryError:
+            log.exception("Unable to send new user verification email")
+            c.audit.record("auth.email_delivery", "failure", actor=user, ip=client_ip(request), target=u["id"])
+            raise AppError(503, "EMAIL_DELIVERY_FAILED", "User created, but the verification email could not be sent. Resend it from the user list.")
+    return {"id": u["id"], "username": u["username"], "email": u["email"], "email_verified": bool(u["email_verified"]),
+            "role": u["role"], "is_active": bool(u["is_active"])}
 
 
 @router.patch("/admin/users/{user_id}")
@@ -54,12 +71,33 @@ def patch_user(user_id: str, body: UserPatch, request: Request, user=Depends(req
     target = c.repo.get_user(user_id)
     if not target:
         raise not_found("User")
-    if target["id"] == user["id"] and not body.is_active:
+    if not body.model_fields_set:
+        raise bad_request("EMPTY_UPDATE", "Provide an email address or active status to update.")
+    if body.is_active is False and target["id"] == user["id"]:
         raise bad_request("CANNOT_DISABLE_SELF", "You cannot deactivate your own account.")
-    c.repo.set_user_active(user_id, body.is_active)
-    c.audit.record("admin.user_update", "success", actor=user, ip=client_ip(request), target=user_id,
-                   detail={"is_active": body.is_active})
-    return {"id": user_id, "is_active": body.is_active}
+    if "email" in body.model_fields_set:
+        if not body.email:
+            raise AppError(422, "EMAIL_REQUIRED", "Email address cannot be empty.")
+        existing = c.repo.get_user_by_email(body.email)
+        if existing and existing["id"] != user_id:
+            raise AppError(409, "EMAIL_IN_USE", "Email address is already assigned to an account.")
+        target = c.repo.set_user_email(user_id, body.email)
+        c.audit.record("admin.user_email_update", "success", actor=user, ip=client_ip(request), target=user_id,
+                       detail={"email": target["email"]})
+        if c.settings.email_auth_enabled:
+            try:
+                send_verification_email(c, target)
+            except MailDeliveryError:
+                log.exception("Unable to send user email verification")
+                c.audit.record("auth.email_delivery", "failure", actor=user, ip=client_ip(request), target=user_id)
+                raise AppError(503, "EMAIL_DELIVERY_FAILED", "Email address saved, but the verification email could not be sent. Resend it from the user list.")
+    if body.is_active is not None:
+        c.repo.set_user_active(user_id, body.is_active)
+        c.audit.record("admin.user_update", "success", actor=user, ip=client_ip(request), target=user_id,
+                       detail={"is_active": body.is_active})
+    updated = c.repo.get_user(user_id)
+    return {"id": user_id, "is_active": bool(updated["is_active"]), "email": updated["email"],
+            "email_verified": bool(updated["email_verified"])}
 
 
 @router.get("/admin/audit")

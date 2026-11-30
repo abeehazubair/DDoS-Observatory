@@ -13,12 +13,13 @@ from .audit import AuditLog
 from .config import Settings
 from .database import Database
 from .deps import AppContext
+from .email_service import MailDeliveryError, send_verification_email
 from .errors import AppError
 from .rate_limit import SlidingWindowLimiter
 from .repository import Repository
 from .routes import admin, auth, results, traffic
 from .schemas import DEFAULT_CONFIG
-from .security import hash_password, new_id
+from .security import hash_password, new_id, now_iso
 
 log = logging.getLogger("ddos_observatory")
 
@@ -34,7 +35,7 @@ class BodyLimitMiddleware:
         self.app, self.max = app, max_bytes
 
     async def _reject(self, send):
-        body = json.dumps({"error": {"code": "PAYLOAD_TOO_LARGE", "message": "Request body too large."}}).encode()
+        body = json.dumps({"er7ror": {"code": "PAYLOAD_TOO_LARGE", "message": "Request body too large."}}).encode()
         await send({"type": "http.response.start", "status": 413,
                     "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())]})
         await send({"type": "http.response.body", "body": body})
@@ -71,15 +72,37 @@ def _err(status, code, message, request=None, headers=None, details=None):
 
 def bootstrap(ctx: AppContext):
     ctx.db.init_schema()
+    if ctx.settings.email_auth_enabled and not (ctx.settings.smtp_from or ctx.settings.smtp_username):
+        raise RuntimeError("Set DDOS_SMTP_FROM or DDOS_SMTP_USERNAME before enabling SMTP authentication.")
     if ctx.repo.count_users() == 0:
         pw = ctx.settings.admin_password
         generated = not pw
         pw = pw or secrets.token_urlsafe(12) + "a1"
-        admin_user = ctx.repo.create_user(ctx.settings.admin_username, hash_password(pw), "admin")
+        if ctx.settings.email_auth_enabled and not ctx.settings.admin_email:
+            raise RuntimeError("Set DDOS_ADMIN_EMAIL before enabling SMTP authentication.")
+        admin_user = ctx.repo.create_user(
+            ctx.settings.admin_username, hash_password(pw), "admin", ctx.settings.admin_email or None,
+        )
         ctx.audit.record("system.bootstrap_admin", "success", actor=admin_user)
         if generated:  # shown once on the console, never stored in plaintext
             print(f"\n[ddos-observatory] First-run admin created: username={admin_user['username']} password={pw}\n"
                   f"Change/rotate it by creating another admin and deactivating this one.\n")
+    if ctx.settings.email_auth_enabled:
+        admins = [u for u in ctx.repo.list_users() if u["role"] == "admin"]
+        admin_user = next((ctx.repo.get_user(u["id"]) for u in admins if u["username"] == ctx.settings.admin_username), None)
+        admin_user = admin_user or (ctx.repo.get_user(admins[0]["id"]) if admins else None)
+        if not admin_user:
+            raise RuntimeError("SMTP authentication requires an administrator account.")
+        if not admin_user["email"]:
+            if not ctx.settings.admin_email:
+                raise RuntimeError("Set DDOS_ADMIN_EMAIL to migrate the existing administrator before enabling SMTP authentication.")
+            admin_user = ctx.repo.set_user_email(admin_user["id"], ctx.settings.admin_email.lower())
+        if not admin_user["email_verified"] and not ctx.repo.has_valid_auth_token(admin_user["id"], "verify_email", now_iso()):
+            try:
+                send_verification_email(ctx, admin_user)
+            except MailDeliveryError:
+                log.exception("Unable to send administrator email verification; use resend-verification after SMTP is available.")
+                ctx.audit.record("auth.email_delivery", "failure", target="bootstrap_verification")
     if ctx.repo.current_config() is None:
         a = ctx.repo.list_users()[0]
         ctx.repo.add_config(DEFAULT_CONFIG.model_dump(), "initial default configuration", a["id"])
@@ -90,7 +113,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     db = Database(s.db_path)
     limiters = {n: SlidingWindowLimiter(v, 60, s.rate_limit_enabled) for n, v in
                 {"login": s.rate_login, "submit": s.rate_submit, "analysis": s.rate_analysis,
-                 "export": s.rate_export, "admin": s.rate_admin}.items()}
+                 "export": s.rate_export, "admin": s.rate_admin, "email": s.rate_email}.items()}
     ctx = AppContext(s, db, Repository(db), AuditLog(db), limiters)
 
     @asynccontextmanager
@@ -140,4 +163,3 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for r in (auth.router, traffic.router, results.router, admin.router):
         app.include_router(r)
     return app
-

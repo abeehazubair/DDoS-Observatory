@@ -13,10 +13,12 @@ uvicorn app.main:create_app --factory --reload --port 8000
 cd frontend
 npm install
 npm run dev          # http://localhost:5173
-npm test             # 15 unit tests
+npm test             # frontend unit tests
 npm run build        # production bundle in dist/
 ```
 Sign in as `admin` / your `DDOS_ADMIN_PASSWORD`. Create an operator and a viewer in **Administration → Users**.
+
+When SMTP is configured in the backend, users can sign up as viewer accounts and must verify their email before signing in. The sign-in page includes sign-up, email verification resend, and forgot-password flows; reset and verification links return to the frontend URL configured by `DDOS_AUTH_WEB_URL`.
 
 ## Screens by role
 | Screen | admin | operator | viewer |

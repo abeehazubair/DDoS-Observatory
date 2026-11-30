@@ -24,7 +24,21 @@ class Settings:
     rate_analysis: int = 30
     rate_export: int = 10
     rate_admin: int = 30
+    rate_email: int = field(default_factory=lambda: _int("DDOS_RATE_EMAIL", 5))
     rate_limit_enabled: bool = True
     cors_origins: tuple = ("http://localhost:5173", "http://127.0.0.1:5173")
     admin_username: str = field(default_factory=lambda: os.getenv("DDOS_ADMIN_USER", "admin"))
     admin_password: str = field(default_factory=lambda: os.getenv("DDOS_ADMIN_PASSWORD", ""))
+    admin_email: str = field(default_factory=lambda: os.getenv("DDOS_ADMIN_EMAIL", ""))
+    smtp_host: str = field(default_factory=lambda: os.getenv("DDOS_SMTP_HOST", ""))
+    smtp_port: int = field(default_factory=lambda: _int("DDOS_SMTP_PORT", 587))
+    smtp_username: str = field(default_factory=lambda: os.getenv("DDOS_SMTP_USERNAME", ""))
+    smtp_password: str = field(default_factory=lambda: os.getenv("DDOS_SMTP_PASSWORD", ""))
+    smtp_from: str = field(default_factory=lambda: os.getenv("DDOS_SMTP_FROM", ""))
+    smtp_starttls: bool = field(default_factory=lambda: os.getenv("DDOS_SMTP_STARTTLS", "true").lower() == "true")
+    smtp_ssl: bool = field(default_factory=lambda: os.getenv("DDOS_SMTP_SSL", "false").lower() == "true")
+    auth_web_url: str = field(default_factory=lambda: os.getenv("DDOS_AUTH_WEB_URL", "http://localhost:5173"))
+
+    @property
+    def email_auth_enabled(self) -> bool:
+        return bool(self.smtp_host)
