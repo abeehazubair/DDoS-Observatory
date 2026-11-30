@@ -8,6 +8,7 @@ export const PRESETS = {
   volumetric: { label: "Distributed volumetric flood", rps: 400, sources: 150, duration: 10, desc: "Very high rate from a large pool of sources." },
   ramp: { label: "Ramp-up attack", rps: 200, sources: 40, duration: 20, desc: "Starts quiet and escalates; shows detection delay." },
   mixed: { label: "Normal, then flood", rps: 150, sources: 30, duration: 30, desc: "Baseline for 60% of the run, then a burst; tests false alarms vs detection." },
+  low_rate: { label: "Low-rate login abuse (ML demo)", rps: 30, sources: 6, duration: 30, desc: "A few clients steadily POST to /login, each below every threshold; only the trained model flags it." },
 };
 
 const PAGES = ["/", "/index", "/products", "/about", "/search", "/api/items", "/contact"];
@@ -28,6 +29,7 @@ const ip = (i) => `10.${(i >> 16) & 255}.${(i >> 8) & 255}.${i & 255}`;
 
 function expectedCount(preset, rps, duration) {
   if (preset === "mixed") return Math.round(BASELINE_RPS * duration * 0.6 + rps * duration * 0.4);
+  if (preset === "low_rate") return Math.round(BASELINE_RPS * duration + rps * duration);
   return Math.round(rps * duration);
 }
 
@@ -44,8 +46,8 @@ export function generate({ preset = "normal", rps, sources, duration, seed = 1 }
     events.push({
       offset_ms: Math.min(3_600_000, Math.max(0, Math.floor(offset))),
       source_ip: ip(srcIdx + 1),
-      path: flood && preset !== "normal" ? (preset === "http_flood" ? "/login" : "/search") : PAGES[Math.floor(r() * PAGES.length)],
-      method: flood && preset === "http_flood" ? "POST" : r() < 0.9 ? "GET" : "POST",
+      path: flood && preset !== "normal" ? (preset === "http_flood" || preset === "low_rate" ? "/login" : "/search") : PAGES[Math.floor(r() * PAGES.length)],
+      method: flood && (preset === "http_flood" || preset === "low_rate") ? "POST" : r() < 0.9 ? "GET" : "POST",
       status: flood && r() < 0.3 ? 503 : 200,
     });
   };
@@ -55,6 +57,10 @@ export function generate({ preset = "normal", rps, sources, duration, seed = 1 }
     const nb = Math.round(BASELINE_RPS * dur * 0.6);
     for (let i = 0; i < nb; i++) add(r() * dms * 0.6, Math.floor(r() * 25), false);
     for (let i = 0; i < n - nb; i++) add(dms * 0.6 + r() * dms * 0.4, 1000 + Math.floor(r() * sources), true);
+  } else if (preset === "low_rate") {
+    const nb = Math.round(BASELINE_RPS * dur);
+    for (let i = 0; i < nb; i++) add(r() * dms, Math.floor(r() * 25), false);
+    for (let i = 0; i < n - nb; i++) add(r() * dms, 1000 + Math.floor(r() * sources), true);
   } else {
     for (let i = 0; i < n; i++) {
       const t = preset === "ramp" ? Math.sqrt(r()) * dms : r() * dms; // sqrt => linearly rising rate

@@ -13,6 +13,19 @@ uvicorn app.main:create_app --factory --reload --port 8000
 Docs: http://localhost:8000/api/docs. If `DDOS_ADMIN_PASSWORD` is unset, a random admin password is printed once on first start.
 Tests: `python -m pytest -q`
 
+### Detection engine (Member 2) — one-time step after `pip install`
+```bash
+python -m app.detection.train        # trains the ML models on CPU in ~10 s, prints held-out accuracy
+```
+(If you skip this, the model trains itself automatically on the first analysis request.)
+
+Evidence for the report:
+```bash
+python scripts/evaluate.py           # T1-T5 tables + charts -> evaluation/  (~30 s)
+python scripts/load_test.py --password <admin password>   # with the backend running -> evaluation/load_test.md
+```
+Docs: `docs/detection.md` (methodology, evaluation, limitations), `docs/threat_model.md` (14 threat/mitigation mappings).
+
 ## Roles
 | Role | Can |
 |---|---|
@@ -39,7 +52,7 @@ Tests: `python -m pytest -q`
 Errors: `{"error":{"code","message","request_id","details?"}}`. Codes: UNAUTHENTICATED 401, FORBIDDEN 403, VALIDATION_ERROR 422/400, INVALID_CREDENTIALS 401, RATE_LIMITED 429, PAYLOAD_TOO_LARGE 413, CONFIRMATION_REQUIRED 400, NOT_FOUND 404, INTERNAL_ERROR 500, plus UNSUPPORTED_FILE_TYPE, MALFORMED_FILE, BATCH_TOO_LARGE, USER_EXISTS, CANNOT_DISABLE_SELF.
 
 ## Integration contracts
-- **Member 2:** replace `analyze()` in `app/engine_adapter.py` (signature + returned keys documented in the file). Thresholds arrive in `params` from the DB config; engine name/version, rules, reasons and config snapshot are stored with every result.
+- **Member 2 (done):** `app/engine_adapter.py` calls the hybrid engine in `app/detection/` (threshold rules + Random Forest + Isolation Forest + allow/throttle/block simulation). Thresholds arrive in `params` from the DB config; engine name/version, rules, reasons and config snapshot are stored with every result. See `docs/detection.md`.
 - **Member 3:** login → keep token in memory (not localStorage) → submit → `POST /analysis/{id}/run` → render `rules`, `reasons`, `metrics`, `recommended_action`. CORS allows `http://localhost:5173`. WebSocket live feed is not included yet (poll `/api/results`, `/api/alerts`).
 
 ## Security controls → where
